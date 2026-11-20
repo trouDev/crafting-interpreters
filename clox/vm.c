@@ -1,5 +1,4 @@
 #include <stdarg.h>
-#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -12,53 +11,13 @@
 #include "vm.h"
 
 VM vm; // [one]
-static void runtimeError(const char* format, ...);
-
-static bool clockNative(int argCount, Value* args, Value* result) {
-  *result = NUMBER_VAL((double)clock() / CLOCKS_PER_SEC);
-  return true;
-}
-static bool absNative(int argCount, Value* args, Value* result) {
-  if (!IS_NUMBER(args[0])) {
-    runtimeError("Argument to abs() must be a number.");
-    return false;
-  }
-  *result = NUMBER_VAL(fabs(AS_NUMBER(args[0])));
-  return true;
-}
-static bool sqrtNative(int argCount, Value* args, Value* result) {
-  if (!IS_NUMBER(args[0])) {
-    runtimeError("Argument to sqrt() must be a number.");
-    return false;
-  }
-  if (AS_NUMBER(args[0]) < 0) {
-    runtimeError("Argument to sqrt() cannot be negative.");
-    return false;
-  }
-  *result = NUMBER_VAL(sqrt(AS_NUMBER(args[0])));
-  return true;
-}
-static bool powNative(int argCount, Value* args, Value* result) {
-  if (!IS_NUMBER(args[0]) || !IS_NUMBER(args[1])) {
-    runtimeError("Arguments to pow() must be numbers.");
-    return false;
-  }
-  *result = NUMBER_VAL(pow(AS_NUMBER(args[0]), AS_NUMBER(args[1])));
-  return true;
-}
-static bool typeOfNative(int argCount, Value* args, Value* result) {
-  const char* name;
-  if (IS_NIL(args[0])) name = "nil";
-  else if (IS_BOOL(args[0])) name = "bool";
-  else if (IS_NUMBER(args[0])) name = "number";
-  else if (IS_STRING(args[0])) name = "string";
-  else name = "object";
-  *result = OBJ_VAL(copyString(name, (int)strlen(name)));
-  return true;
+static Value clockNative(int argCount, Value* args) {
+  return NUMBER_VAL((double)clock() / CLOCKS_PER_SEC);
 }
 static void resetStack() {
   vm.stackTop = vm.stack;
   vm.frameCount = 0;
+  vm.openUpvalues = NULL;
 }
 static void runtimeError(const char* format, ...) {
   va_list args;
@@ -69,7 +28,7 @@ static void runtimeError(const char* format, ...) {
 
   for (int i = vm.frameCount - 1; i >= 0; i--) {
     CallFrame* frame = &vm.frames[i];
-    ObjFunction* function = frame->function;
+    ObjFunction* function = frame->closure->function;
     size_t instruction = frame->ip - function->chunk.code - 1;
     fprintf(stderr, "[line %d] in ", // [minus]
             function->chunk.lines[instruction]);
@@ -82,9 +41,9 @@ static void runtimeError(const char* format, ...) {
 
   resetStack();
 }
-static void defineNative(const char* name, NativeFn function, int arity) {
+static void defineNative(const char* name, NativeFn function) {
   push(OBJ_VAL(copyString(name, (int)strlen(name))));
-  push(OBJ_VAL(newNative(function, arity)));
+  push(OBJ_VAL(newNative(function)));
   tableSet(&vm.globals, AS_STRING(vm.stack[0]), vm.stack[1]);
   pop();
   pop();
@@ -97,11 +56,7 @@ void initVM() {
   initTable(&vm.globals);
   initTable(&vm.strings);
 
-  defineNative("clock", clockNative, 0);
-  defineNative("abs", absNative, 1);
-  defineNative("sqrt", sqrtNative, 1);
-  defineNative("pow", powNative, 2);
-  defineNative("typeOf", typeOfNative, 1);
+  defineNative("clock", clockNative);
 }
 
 void freeVM() {
@@ -120,10 +75,10 @@ Value pop() {
 static Value peek(int distance) {
   return vm.stackTop[-1 - distance];
 }
-static bool call(ObjFunction* function, int argCount) {
-  if (argCount != function->arity) {
+static bool call(ObjClosure* closure, int argCount) {
+  if (argCount != closure->function->arity) {
     runtimeError("Expected %d arguments but got %d.",
-        function->arity, argCount);
+        closure->function->arity, argCount);
     return false;
   }
 
@@ -133,28 +88,19 @@ static bool call(ObjFunction* function, int argCount) {
   }
 
   CallFrame* frame = &vm.frames[vm.frameCount++];
-  frame->function = function;
-  frame->ip = function->chunk.code;
+  frame->closure = closure;
+  frame->ip = closure->function->chunk.code;
   frame->slots = vm.stackTop - argCount - 1;
   return true;
 }
 static bool callValue(Value callee, int argCount) {
   if (IS_OBJ(callee)) {
     switch (OBJ_TYPE(callee)) {
-      case OBJ_FUNCTION: // [switch]
-        return call(AS_FUNCTION(callee), argCount);
+      case OBJ_CLOSURE:
+        return call(AS_CLOSURE(callee), argCount);
       case OBJ_NATIVE: {
-        ObjNative* nativeObject = (ObjNative*)AS_OBJ(callee);
-        if (nativeObject->arity >= 0 && argCount != nativeObject->arity) {
-          runtimeError("Expected %d arguments but got %d.",
-              nativeObject->arity, argCount);
-          return false;
-        }
-        Value result;
-        NativeFn native = nativeObject->function;
-        if (!native(argCount, vm.stackTop - argCount, &result)) {
-          return false;
-        }
+        NativeFn native = AS_NATIVE(callee);
+        Value result = native(argCount, vm.stackTop - argCount);
         vm.stackTop -= argCount + 1;
         push(result);
         return true;
@@ -165,6 +111,28 @@ static bool callValue(Value callee, int argCount) {
   }
   runtimeError("Can only call functions and classes.");
   return false;
+}
+static ObjUpvalue* captureUpvalue(Value* local) {
+  ObjUpvalue* prevUpvalue = NULL;
+  ObjUpvalue* upvalue = vm.openUpvalues;
+  while (upvalue != NULL && upvalue->location > local) {
+    prevUpvalue = upvalue;
+    upvalue = upvalue->next;
+  }
+  if (upvalue != NULL && upvalue->location == local) return upvalue;
+  ObjUpvalue* createdUpvalue = newUpvalue(local);
+  createdUpvalue->next = upvalue;
+  if (prevUpvalue == NULL) vm.openUpvalues = createdUpvalue;
+  else prevUpvalue->next = createdUpvalue;
+  return createdUpvalue;
+}
+static void closeUpvalues(Value* last) {
+  while (vm.openUpvalues != NULL && vm.openUpvalues->location >= last) {
+    ObjUpvalue* upvalue = vm.openUpvalues;
+    upvalue->closed = *upvalue->location;
+    upvalue->location = &upvalue->closed;
+    vm.openUpvalues = upvalue->next;
+  }
 }
 static bool isFalsey(Value value) {
   return IS_NIL(value) || (IS_BOOL(value) && !AS_BOOL(value));
@@ -184,16 +152,15 @@ static void concatenate() {
 }
 static InterpretResult run() {
   CallFrame* frame = &vm.frames[vm.frameCount - 1];
-  register uint8_t* ip = frame->ip;
 
-#define READ_BYTE() (*ip++)
+#define READ_BYTE() (*frame->ip++)
 
 #define READ_SHORT() \
-    (ip += 2, \
-    (uint16_t)((ip[-2] << 8) | ip[-1]))
+    (frame->ip += 2, \
+    (uint16_t)((frame->ip[-2] << 8) | frame->ip[-1]))
 
 #define READ_CONSTANT() \
-    (frame->function->chunk.constants.values[READ_BYTE()])
+    (frame->closure->function->chunk.constants.values[READ_BYTE()])
 
 #define READ_STRING() AS_STRING(READ_CONSTANT())
 #define BINARY_OP(valueType, op) \
@@ -216,8 +183,8 @@ static InterpretResult run() {
       printf(" ]");
     }
     printf("\n");
-    disassembleInstruction(&frame->function->chunk,
-        (int)(ip - frame->function->chunk.code));
+    disassembleInstruction(&frame->closure->function->chunk,
+        (int)(frame->ip - frame->closure->function->chunk.code));
 #endif
 
     uint8_t instruction;
@@ -239,6 +206,16 @@ static InterpretResult run() {
       case OP_SET_LOCAL: {
         uint8_t slot = READ_BYTE();
         frame->slots[slot] = peek(0);
+        break;
+      }
+      case OP_GET_UPVALUE: {
+        uint8_t slot = READ_BYTE();
+        push(*frame->closure->upvalues[slot]->location);
+        break;
+      }
+      case OP_SET_UPVALUE: {
+        uint8_t slot = READ_BYTE();
+        *frame->closure->upvalues[slot]->location = peek(0);
         break;
       }
       case OP_GET_GLOBAL: {
@@ -308,32 +285,47 @@ static InterpretResult run() {
       }
       case OP_JUMP: {
         uint16_t offset = READ_SHORT();
-        ip += offset;
+        frame->ip += offset;
         break;
       }
       case OP_JUMP_IF_FALSE: {
         uint16_t offset = READ_SHORT();
-        if (isFalsey(peek(0))) ip += offset;
+        if (isFalsey(peek(0))) frame->ip += offset;
         break;
       }
       case OP_LOOP: {
         uint16_t offset = READ_SHORT();
-        ip -= offset;
+        frame->ip -= offset;
         break;
       }
+      case OP_CLOSURE: {
+        ObjFunction* function = AS_FUNCTION(READ_CONSTANT());
+        ObjClosure* closure = newClosure(function);
+        push(OBJ_VAL(closure));
+        for (int i = 0; i < closure->upvalueCount; i++) {
+          uint8_t isLocal = READ_BYTE();
+          uint8_t index = READ_BYTE();
+          closure->upvalues[i] = isLocal
+              ? captureUpvalue(frame->slots + index)
+              : frame->closure->upvalues[index];
+        }
+        break;
+      }
+      case OP_CLOSE_UPVALUE:
+        closeUpvalues(vm.stackTop - 1);
+        pop();
+        break;
       case OP_CALL: {
         int argCount = READ_BYTE();
-        frame->ip = ip;
         if (!callValue(peek(argCount), argCount)) {
           return INTERPRET_RUNTIME_ERROR;
         }
         frame = &vm.frames[vm.frameCount - 1];
-        ip = frame->ip;
         break;
       }
       case OP_RETURN: {
         Value result = pop();
-        frame->ip = ip;
+        closeUpvalues(frame->slots);
         vm.frameCount--;
         if (vm.frameCount == 0) {
           pop();
@@ -343,7 +335,6 @@ static InterpretResult run() {
         vm.stackTop = frame->slots;
         push(result);
         frame = &vm.frames[vm.frameCount - 1];
-        ip = frame->ip;
         break;
       }
     }
@@ -365,8 +356,9 @@ InterpretResult interpret(const char* source) {
   ObjFunction* function = compile(source);
   if (function == NULL) return INTERPRET_COMPILE_ERROR;
 
-  push(OBJ_VAL(function));
-  call(function, 0);
+  ObjClosure* closure = newClosure(function);
+  push(OBJ_VAL(closure));
+  call(closure, 0);
 
   return run();
 }
