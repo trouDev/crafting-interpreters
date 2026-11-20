@@ -1,0 +1,19 @@
+// Chapter 25 Challenge 3: closure-based two-dimensional vectors.
+// A vector is a callable closure. The first argument selects an operation.
+fun vector(x, y) {
+  fun dispatch(operation, other) {
+    if (operation == "x") return x;
+    if (operation == "y") return y;
+    if (operation == "add") {
+      return vector(x + other("x", nil), y + other("y", nil));
+    }
+    return nil;
+  }
+  return dispatch;
+}
+
+var a = vector(2, 3);
+var b = vector(4, 5);
+var c = a("add", b);
+print c("x", nil);
+print c("y", nil);
