@@ -37,8 +37,8 @@ void* reallocate(void* pointer, size_t oldSize, size_t newSize) {
 }
 
 void markObject(Obj* object) {
-  if (object == NULL || object->isMarked) return;
-  object->isMarked = true;
+  if (object == NULL || object->mark == vm.currentMark) return;
+  object->mark = vm.currentMark;
 
   if (vm.grayCapacity < vm.grayCount + 1) {
     vm.grayCapacity = GROW_CAPACITY(vm.grayCapacity);
@@ -135,8 +135,7 @@ static void sweep(void) {
   Obj* previous = NULL;
   Obj* object = vm.objects;
   while (object != NULL) {
-    if (object->isMarked) {
-      object->isMarked = false;
+    if (object->mark == vm.currentMark) {
       previous = object;
       object = object->next;
     } else {
@@ -150,6 +149,7 @@ static void sweep(void) {
 }
 
 void collectGarbage(void) {
+  vm.currentMark ^= 1;
   markRoots();
   traceReferences();
   tableRemoveWhite(&vm.strings);

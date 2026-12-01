@@ -29,6 +29,7 @@ typedef struct {
   int grayCount;
   int grayCapacity;
   Obj** grayStack;
+  uint8_t currentMark;
 } VM;
 
 typedef enum {

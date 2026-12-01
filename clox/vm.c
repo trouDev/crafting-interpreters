@@ -57,6 +57,7 @@ void initVM() {
   vm.grayCount = 0;
   vm.grayCapacity = 0;
   vm.grayStack = NULL;
+  vm.currentMark = 1;
 
   initTable(&vm.globals);
   initTable(&vm.strings);
