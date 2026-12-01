@@ -10,6 +10,10 @@
 
 #define UINT8_COUNT (UINT8_MAX + 1)
 
+/* Uncomment these while debugging the collector. */
+/* #define DEBUG_STRESS_GC */
+/* #define DEBUG_LOG_GC */
+
 #endif
 // In the book, we show them defined, but for working on them locally,
 // we don't want them to be.

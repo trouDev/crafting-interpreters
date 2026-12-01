@@ -1,0 +1,6 @@
+var i = 0;
+while (i < 10000) {
+  "temporary " + "string";
+  i = i + 1;
+}
+print 123;

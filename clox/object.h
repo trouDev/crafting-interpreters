@@ -19,7 +19,11 @@
 
 typedef enum { OBJ_CLOSURE, OBJ_FUNCTION, OBJ_NATIVE, OBJ_STRING, OBJ_UPVALUE } ObjType;
 
-struct Obj { ObjType type; struct Obj* next; };
+struct Obj {
+  ObjType type;
+  bool isMarked;
+  struct Obj* next;
+};
 
 typedef struct { Obj obj; int arity; int upvalueCount; Chunk chunk; ObjString* name; } ObjFunction;
 typedef Value (*NativeFn)(int argCount, Value* args);
